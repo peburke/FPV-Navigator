@@ -4,6 +4,20 @@ Fly through a FreeCAD model or Blender scene with a RadioMaster GX10. The radio 
 
 [Install on Windows](docs/INSTALL.md) · [First flight and controls](docs/FLYING.md) · [Wireless dongle firmware](https://github.com/peburke/ELRS-Dongle)
 
+## FPV Navigator in action
+
+### FreeCAD
+
+![Banked FPV view of a curved CAD part above the ground grid, with the RadioMaster dock open](docs/images/freecad.png)
+
+The RadioMaster dock shows the quad’s altitude, throttle and wireless channel inputs as you fly around a part.
+
+### Blender
+
+![FPV pass beside a blue motorcycle mesh with the RadioMaster Acro sidebar open](docs/images/blender.png)
+
+The FPV sidebar shows altitude and throttle during a close pass. Use **Stop and restore view** to return to your original viewport.
+
 ## What you can do
 
 - Fly in Acro mode with body-relative roll, pitch and yaw, thrust, gravity and drag.
