@@ -8,6 +8,31 @@ try:
 finally:
     sys.path.pop(0)
 
+def find_radio(hid):
+    # EdgeTX Classic uses a common USB ID but a model-specific product name.
+    for vid, pid, source in ((0x1209, 0x4F54, 'EdgeTX USB'),
+                             (0x303A, 0x1001, 'TinyUSB wireless')):
+        for info in hid.enumerate(vid, pid):
+            if info.get('usage_page') != 1 or info.get('usage') not in (4, 5):
+                continue
+            # The ESP32 USB ID is also used by unrelated devices.
+            if vid == 0x303A and info.get('product_string') != 'RadioMaster Wireless Joystick':
+                continue
+            return info['path'], source
+    raise OSError('Connect EdgeTX USB or ELRS dongle')
+
+
+def decode_classic(data):
+    # Some EdgeTX builds append a one-byte battery reading (e.g. Boxer).
+    if len(data) not in (19, 20):
+        raise OSError('Select Classic Joystick mode')
+    packet = bytes(data)
+    axes = struct.unpack_from('<8H', packet, 3)
+    if max(axes) > 2048:
+        raise OSError('Expected Classic axes (0-2048)')
+    return int.from_bytes(packet[:3], 'little'), [x / 1024 - 1 for x in axes]
+
+
 def move(cam, x,y,u,v,z):
     V=App.Vector
     pos=V(*cam.position.getValue().getValue())
@@ -301,26 +326,15 @@ class Radio(W.QDockWidget):
             if self.device is None:
                 if now<self.retry: return
                 self.retry=now+1
-                for vid,pid,name,source in (
-                    (0x303a,0x1001,'RadioMaster Wireless Joystick','TinyUSB wireless'),
-                    (0x1209,0x4f54,'RadioMaster GX10 Joystick','GX10 wired')):
-                    path=next((d['path'] for d in hid.enumerate(vid,pid)
-                               if d['product_string']==name and d['usage_page']==1
-                               and d['usage'] in (4,5)),None)
-                    if not path: continue
-                    self.device=hid.device()
-                    self.device.open_path(path)
-                    self.device.set_nonblocking(1)
-                    self.source=source
-                    break
-                else:
-                    raise OSError('Connect TinyUSB or wired GX10')
+                path,self.source=find_radio(hid)
+                self.device=hid.device()
+                self.device.open_path(path)
+                self.device.set_nonblocking(1)
                 self.received=now
                 self.packet=None
             for _ in range(128):
                 data=self.device.read(64)
                 if not data: break
-                if len(data)!=19: raise OSError('Unexpected report format')
                 self.packet=bytes(data)
                 self.received=now
             if now-self.received>.15:
@@ -331,9 +345,7 @@ class Radio(W.QDockWidget):
                 if now-self.received>2: raise OSError('Signal lost')
                 return
             if not self.packet: return
-            mask=int.from_bytes(self.packet[:3],'little')
-            a=[n/1024-1 for n in struct.unpack('<8H',self.packet[3:])]
-            if max(map(abs,a))>1: raise OSError('Unexpected axis range')
+            mask,a=decode_classic(self.packet)
             old,self.prev=self.prev,mask
             buttons=' '.join(str(i+1) for i in range(24) if mask>>i&1)
             label='\n'.join('   '.join('%d: %+.0f%%'%(i+1,100*a[i]) for i in range(k,k+4)) for k in (0,4))
@@ -401,7 +413,7 @@ class Radio(W.QDockWidget):
             self.fit_high=None
             if self.device: self.device.close()
             self.device=None
-            self.status.setText('Waiting for GX10')
+            self.status.setText('Waiting for radio')
             self.info.setText(str(exc))
         except Exception as exc:
             self.on.setChecked(False)

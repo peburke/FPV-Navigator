@@ -1,6 +1,6 @@
 # FPV Navigator
 
-Fly through a FreeCAD model or Blender scene wirelessly with an EdgeTX radio and the [ELRS Dongle](https://github.com/peburke/ELRS-Dongle). The radio controls the 3D viewport. Your model and Blender render camera stay in place.
+Fly through a FreeCAD model or Blender scene with an EdgeTX radio over direct USB or the wireless [ELRS Dongle](https://github.com/peburke/ELRS-Dongle). The radio controls the 3D viewport. Your model and Blender render camera stay in place.
 
 [Install on Windows](docs/INSTALL.md) · [First flight and controls](docs/FLYING.md) · [Wireless dongle firmware](https://github.com/peburke/ELRS-Dongle)
 
@@ -36,6 +36,16 @@ The FPV sidebar shows altitude and throttle during a close pass. Use **Stop and 
 | FreeCAD 1.1, Windows x64 | Python macro and startup module | Tessellated CAD faces, mesh triangles and standalone curves |
 | Blender 5.2, Windows x64 | 3D Viewport sidebar add-on | Visible evaluated meshes |
 
+## Direct USB with EdgeTX
+
+**Use any EdgeTX radio that supports the standard [Classic Joystick format](https://github.com/EdgeTX/edgetx-user-manual/blob/2.12/edgetx-how-to/joystick-mapping-information-for-game-developers.md).** No ELRS module or receiver is needed for wired flight.
+
+1. Connect the radio's USB data port to the PC with a data cable. Choose **USB Joystick** and use **Classic** if offered.
+2. Set channels 1�4 to TAER (throttle, aileron, elevator, rudder). Assign three-position switches to channels 5 and 6. See the [flight guide](docs/FLYING.md).
+3. Look for **EdgeTX USB** in the FreeCAD dock or the Blender FPV sidebar during flight.
+
+The RadioMaster GX10 and Boxer have been tested over USB. Other models are expected to work when they expose the same USB ID and report layout. Custom Advanced layouts and generic gamepads are outside the supported configuration.
+
 ## Wireless flight with the ELRS Dongle
 
 **Any EdgeTX radio with a compatible internal or external ExpressLRS module should work through the dongle.** The RadioMaster GX10 is the tested example. Other models have not been individually verified.
@@ -47,8 +57,6 @@ Some [ExpressLRS switch configurations](https://www.expresslrs.org/software/swit
 [![ELRS Dongle](https://github.com/user-attachments/assets/eb5f7429-112b-47e9-9832-870cd60de492)](https://github.com/peburke/ELRS-Dongle)
 
 See the [ELRS-Dongle project](https://github.com/peburke/ELRS-Dongle) for wiring, firmware and printable enclosure files.
-
-**Direct USB without the dongle:** Both integrations currently recognize only the RadioMaster GX10 in USB joystick mode. Other EdgeTX radios and generic gamepads are not automatically detected over a direct cable.
 
 ## Quick start
 

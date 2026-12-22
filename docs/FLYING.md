@@ -1,10 +1,10 @@
-# Flying with the GX10
+# Flying with EdgeTX
 
 [Overview](../README.md) · [Installation](INSTALL.md)
 
 ## Radio setup
 
-Use a dedicated simulator model with no aircraft connected. Select USB joystick mode on the wired GX10 or connect a bound [ELRS dongle](https://github.com/peburke/ELRS-Dongle). Use one connection at a time. The software checks wireless first.
+Use a dedicated simulator model with no aircraft connected. Connect a USB data cable and select USB Joystick (Classic) on your EdgeTX radio or connect a bound [ELRS dongle](https://github.com/peburke/ELRS-Dongle). Use one connection at a time. When connecting, the software checks direct USB first. To change inputs, disconnect the active device and wait for detection. The original RadioMaster panel and add-on names also apply to other brands.
 
 Set up TAER channel order with two three-position switches. The switch names depend on the radio model configuration. The midpoint of each switch should read near 0% in the FreeCAD panel, with endpoints near −100% and +100%.
 
@@ -44,6 +44,7 @@ FreeCAD approximates faces and curves with triangles and line segments. Referenc
 ## Radio checks and recovery
 
 - Run `joy.cpl` in Windows and check stick movement. If the dongle appears but the channels stay still, check the receiver link and transmitter model.
-- The wireless device must identify as **RadioMaster Wireless Joystick** (303A:1001), or the wired device as **RadioMaster GX10 Joystick** (1209:4F54). Both use 19-byte input reports with three button bytes followed by eight little-endian 16-bit axes in the range 0–2047. Other TinyUSB layouts require adaptation.
+- Direct USB uses EdgeTX Classic (1209:4F54) with joystick or gamepad HID usage. The model name can vary. The wireless device must identify as **RadioMaster Wireless Joystick** (303A:1001).
+- The driver reads three button bytes followed by eight little-endian 16-bit axes (0�2048, center 1024). It accepts the 19-byte layout and the 20-byte variant with a trailing battery byte. Switch to Classic if an Advanced layout sends different data.
 - If controls are reversed, correct the corresponding output direction in the simulator model. Center trims and check channels 5 and 6 before takeoff.
 - If motion stops, check focus, pause switch, throttle and radio connection. After reconnecting, lower throttle again. If necessary, stop and restart flight.

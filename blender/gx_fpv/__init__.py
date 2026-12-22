@@ -1,4 +1,4 @@
-bl_info = {"name":"RadioMaster FPV", "author":"Peter / Codex","version":(1,0,0),"blender":(5,2,0),"category":"3D View"}
+bl_info = {"name":"RadioMaster FPV", "author":"Peter / Codex","version":(1,1,0),"blender":(5,2,0),"category":"3D View"}
 import bpy, math, time, ctypes, os, struct, sys, traceback
 from mathutils import Vector as V, Quaternion as Q
 import bmesh
@@ -9,6 +9,31 @@ try:
     import hid
 finally:
     sys.path.pop(0)
+
+def find_radio(hid):
+    # EdgeTX Classic uses a common USB ID but a model-specific product name.
+    for vid, pid, source in ((0x1209, 0x4F54, 'EdgeTX USB'),
+                             (0x303A, 0x1001, 'TinyUSB wireless')):
+        for info in hid.enumerate(vid, pid):
+            if info.get('usage_page') != 1 or info.get('usage') not in (4, 5):
+                continue
+            # The ESP32 USB ID is also used by unrelated devices.
+            if vid == 0x303A and info.get('product_string') != 'RadioMaster Wireless Joystick':
+                continue
+            return info['path'], source
+    raise OSError('Connect EdgeTX USB or ELRS dongle')
+
+
+def decode_classic(data):
+    # Some EdgeTX builds append a one-byte battery reading (e.g. Boxer).
+    if len(data) not in (19, 20):
+        raise OSError('Select Classic Joystick mode')
+    packet = bytes(data)
+    axes = struct.unpack_from('<8H', packet, 3)
+    if max(axes) > 2048:
+        raise OSError('Expected Classic axes (0-2048)')
+    return int.from_bytes(packet[:3], 'little'), [x / 1024 - 1 for x in axes]
+
 
 class Quad:
     geometry_dirty=True
@@ -122,22 +147,16 @@ class Quad:
         if not self.device:
             if now<self.retry: return None
             self.retry=now+1
-            for vid,pid,name in [(0x303a,0x1001,'RadioMaster Wireless Joystick'),(0x1209,0x4f54,'RadioMaster GX10 Joystick')]:
-                path=next((d['path'] for d in hid.enumerate(vid,pid) if d['product_string']==name and d['usage_page']==1 and d['usage'] in (4,5)),None)
-                if path:
-                    self.device=hid.device()
-                    self.device.open_path(path)
-                    self.device.set_nonblocking(1)
-                    self.received=now
-                    self.axes=None
-                    break
-            else: return None
+            path,self.source=find_radio(hid)
+            self.device=hid.device()
+            self.device.open_path(path)
+            self.device.set_nonblocking(1)
+            self.received=now
+            self.axes=None
         for _ in range(128):
             data=self.device.read(64)
             if not data: break
-            if len(data)!=19: raise OSError('Report format')
-            self.axes=[x/1024-1 for x in struct.unpack('<3x8H',bytes(data))]
-            if max(map(abs,self.axes))>1: raise OSError('Axis range')
+            _,self.axes=decode_classic(data)
             self.received=now
         if now-self.received>.15:
             self.armed=False
@@ -198,9 +217,9 @@ def tick():
         elif pid.value!=os.getpid(): quad.status='Paused - focus Blender'
         else: quad.advance(a,dt)
         quad.area.tag_redraw()
-    except OSError:
+    except OSError as exc:
         quad.disconnect()
-        quad.status='Reconnect radio'
+        quad.status=str(exc)
     except Exception:
         traceback.print_exc()
         quad.stop()
@@ -229,6 +248,7 @@ class GX_PT_radio(bpy.types.Panel):
         l=self.layout
         l.operator('view3d.gx_flight',text='Stop and restore view' if quad.active else 'Start FPV')
         if quad.active: l.operator('view3d.gx_reset')
+        if quad.device: l.label(text=quad.source)
         l.label(text=quad.status)
         l.label(text='5   Normal / Slow / Pause')
         l.label(text='6   Tilt / Level / Reset')
