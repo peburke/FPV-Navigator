@@ -36,7 +36,13 @@ The FPV sidebar shows altitude and throttle during a close pass. Use **Stop and 
 | FreeCAD 1.1, Windows x64 | Python macro and startup module | Tessellated CAD faces, mesh triangles and standalone curves |
 | Blender 5.2, Windows x64 | 3D Viewport sidebar add-on | Visible evaluated meshes |
 
-Connect the GX10 by USB in joystick mode or use the [ExpressLRS TinyUSB dongle](https://github.com/peburke/ELRS-Dongle). The integrations expect a specific report format and channel order. Generic gamepads are unsupported.
+## Wireless flight with the ELRS Dongle
+
+The [ELRS Dongle](https://github.com/peburke/ELRS-Dongle) connects your RadioMaster GX10 to your PC over ExpressLRS. It plugs into a USB port and appears as a joystick, so you can fly in FreeCAD and Blender without a cable running to your radio.
+
+[![ELRS Dongle](https://github.com/user-attachments/assets/eb5f7429-112b-47e9-9832-870cd60de492)](https://github.com/peburke/ELRS-Dongle)
+
+See the [ELRS-Dongle project](https://github.com/peburke/ELRS-Dongle) for wiring, firmware and printable enclosure files. You can also connect the GX10 directly by USB in joystick mode. Both integrations expect a specific report format and channel order. Generic gamepads are unsupported.
 
 ## Quick start
 
