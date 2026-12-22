@@ -6,6 +6,12 @@ Fly through a FreeCAD model or Blender scene with a RadioMaster GX10. The radio 
 
 ## FPV Navigator in action
 
+These scripted flights use FPV Navigator's viewport controls to circle each model while changing altitude and bank angle.
+
+| FreeCAD | Blender |
+| --- | --- |
+| ![Banking around a curved CAD part and descending toward the ground grid](docs/images/freecad-flight.gif) | ![Flying a full circuit around a motorcycle mesh in Blender](docs/images/blender-flight.gif) |
+
 ### FreeCAD
 
 ![Banked FPV view of a curved CAD part above the ground grid, with the RadioMaster dock open](docs/images/freecad.png)
