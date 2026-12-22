@@ -1,0 +1,430 @@
+import FreeCAD as App, FreeCADGui as Gui
+from PySide import QtCore as C, QtGui as W
+import sys, struct, math, time, traceback
+from pathlib import Path
+sys.path.insert(0,str(Path(App.getUserAppDataDir())/'Macro'/'RadioMasterLib'))
+try:
+    import hid
+finally:
+    sys.path.pop(0)
+
+def move(cam, x,y,u,v,z):
+    V=App.Vector
+    pos=V(*cam.position.getValue().getValue())
+    q=App.Rotation(*cam.orientation.getValue().getValue())
+    d=cam.focalDistance.getValue()
+    if d<=0: return
+    h=cam.height.getValue() if hasattr(cam,'height') else 2*d*math.tan(cam.heightAngle.getValue()/2)
+    target=pos+q.multVec(V(u*h,v*h,-d))
+    q=q.multiply(App.Rotation(V(0,1,0),x)).multiply(App.Rotation(V(1,0,0),y))
+    if hasattr(cam,'height'):
+        cam.height.setValue(max(1e-6,h*math.exp(z)))
+    else:
+        d=max(1e-6,d*math.exp(z))
+        cam.focalDistance.setValue(d)
+    cam.orientation.setValue(*q.Q)
+    cam.position.setValue(*(target+q.multVec(V(0,0,d))))
+
+from vtkmodules.vtkCommonCore import vtkPoints,reference
+from vtkmodules.vtkCommonDataModel import vtkPolyData,vtkCellArray,vtkStaticCellLocator
+
+class Obstacles:
+    def __init__(self):
+        self.dirty=True
+        self.doc=None
+        self.trees=[]
+        self.hit_until=0
+
+    def slotChangedObject(self,obj,prop):
+        self.dirty=True
+    def slotCreatedObject(self,obj):
+        self.dirty=True
+    def slotDeletedObject(self,obj):
+        self.dirty=True
+    def slotRecomputedDocument(self,doc):
+        self.dirty=True
+
+    def build(self,objects,radius):
+        trees=[]
+        for o in objects:
+            if not o.Visibility or o.TypeId.startswith(('App::Plane','App::Line','App::Point','Image::')): continue
+            parent=o.getParentGeoFeatureGroup() if hasattr(o,'getParentGeoFeatureGroup') else None
+            if parent and not parent.Visibility: continue
+            transform=parent.getGlobalPlacement() if parent else App.Placement()
+            points=vtkPoints()
+            points.SetDataTypeToDouble()
+            polys,lines=vtkCellArray(),vtkCellArray()
+            def add(v):
+                return points.InsertNextPoint(tuple(transform.multVec(v)))
+            if hasattr(o,'Mesh'):
+                vertices,faces=o.Mesh.Topology
+            elif hasattr(o,'Shape') and not o.Shape.isNull():
+                shape=o.Shape
+                if shape.Faces:
+                    vertices,faces=shape.copy().tessellate(radius*.05)
+                else:
+                    vertices,faces=[],[]
+                    for edge in shape.Edges:
+                        ids=[add(v) for v in edge.discretize(Deflection=radius*.04)]
+                        for a,b in zip(ids,ids[1:]): lines.InsertNextCell(2,(a,b))
+            else: continue
+            for v in vertices: add(v)
+            for face in faces: polys.InsertNextCell(3,face)
+            if not (lines.GetNumberOfCells() or polys.GetNumberOfCells()): continue
+            data=vtkPolyData()
+            data.SetPoints(points)
+            data.SetPolys(polys)
+            data.SetLines(lines)
+            tree=vtkStaticCellLocator()
+            tree.SetDataSet(data)
+            tree.BuildLocator()
+            trees.append((o.Label,tree))
+        self.trees=trees
+        self.dirty=False
+
+    def refresh(self,radius):
+        doc=App.ActiveDocument
+        if self.dirty or self.doc!=doc or self.radius!=radius:
+            self.build(doc.Objects,radius)
+            self.doc=doc
+            self.radius=radius
+
+    def travel(self,quad,h):
+        V=App.Vector
+        r=.018*quad.scale
+        offset=V(0,0,r)
+        count=max(1,math.ceil(quad.vel.Length*h/(.4*r)))
+        closest=[0.,0.,0.]
+        cell,sub,d2=reference(0),reference(0),reference(0.)
+        for _ in range(count):
+            quad.pos+=quad.vel*(h/count)
+            for iteration in range(4):
+                changed=False
+                for name,tree in self.trees:
+                    center=quad.pos+offset
+                    if not tree.FindClosestPointWithinRadius(tuple(center),r,closest,cell,sub,d2): continue
+                    diff=center-V(*closest)
+                    d=diff.Length
+                    if d>=r: continue
+                    normal=diff*(1/d) if d>r*1e-6 else (-quad.vel*(1/quad.vel.Length) if quad.vel.Length else V(0,0,1))
+                    quad.pos+=normal*(r*1.0001-d)
+                    incoming=quad.vel.dot(normal)
+                    if incoming<0: quad.vel-=normal*incoming
+                    if normal.z>.85: quad.vel*=math.exp(-6*h/count)
+                    self.hit=name
+                    self.hit_until=time.monotonic()+.55
+                    changed=True
+                if not changed: break
+            if quad.pos.z<=0: break
+
+
+class Radio(W.QDockWidget):
+    def __init__(self,main):
+        super().__init__('RadioMaster',main)
+        self.setObjectName('RadioMasterNavigation')
+        body=W.QWidget()
+        self.setWidget(body)
+        form=W.QFormLayout(body)
+        self.cfg=App.ParamGet('User parameter:BaseApp/Preferences/RadioMaster')
+        self.on=W.QPushButton('Enable navigation')
+        self.on.setCheckable(True)
+        self.on.toggled.connect(lambda on:self.on.setText('Disable navigation' if on else 'Enable navigation'))
+        form.addRow(self.on)
+        self.status=W.QLabel('Navigation off')
+        form.addRow(self.status)
+        self.info=W.QLabel('Waiting')
+        form.addRow(self.info)
+        self.flight=W.QCheckBox('FPV quad | Acro')
+        self.flight.setChecked(self.cfg.GetBool('Flight',True))
+        self.flight.toggled.connect(self.mode_changed)
+        form.addRow(self.flight)
+        self.guide=W.QLabel()
+        form.addRow(self.guide)
+        self.home=None
+        self.obstacles=Obstacles()
+        self.grid=None
+        self.mode_changed(self.flight.isChecked())
+        self.anchor=None
+        self.reset_held=False
+        self.fit_high=None
+        self.on.setChecked(True)
+        self.box=[]
+        for i,(name,default) in enumerate(zip(['Orbit horizontal','Orbit vertical','Pan horizontal','Pan vertical','Zoom','Hold to enable','Slow mode','Fit all'],[2,3,4,1,0,0,0,0])):
+            b=W.QComboBox()
+            b.addItems(['Off']+(['Axis '+str(n) for n in range(1,9)]+['Reverse '+str(n) for n in range(1,9)] if i<5 else ['Button '+str(n) for n in range(1,25)]))
+            b.setCurrentIndex(self.cfg.GetInt(name,default))
+            b.currentIndexChanged.connect(lambda val,key=name:self.change(key,val))
+            form.addRow(name,b)
+            if i<5:
+                b.setEnabled(not self.flight.isChecked())
+                self.flight.toggled.connect(b.setDisabled)
+            self.box.append(b)
+        self.box[3].setToolTip('Axis 1 pans only while the throttle moves')
+        self.speed=W.QSlider(C.Qt.Horizontal)
+        self.speed.setRange(1,200)
+        self.speed.setValue(self.cfg.GetInt('Speed',70))
+        self.speed.valueChanged.connect(lambda val:self.cfg.SetInt('Speed',val))
+        form.addRow('Speed',self.speed)
+        self.dead=W.QSpinBox()
+        self.dead.setRange(2,40)
+        self.dead.setSuffix(' %')
+        self.dead.setValue(self.cfg.GetInt('Dead',8))
+        self.dead.valueChanged.connect(lambda val:self.cfg.SetInt('Dead',val))
+        form.addRow('Dead zone',self.dead)
+        self.last=time.monotonic()
+        self.prev=0
+        self.device=None
+        self.retry=0
+        self.received=0
+        self.packet=None
+        self.timer=C.QTimer(self)
+        self.timer.timeout.connect(self.tick)
+        self.timer.start(20)
+    def mode_changed(self,enabled):
+        self.cfg.SetBool('Flight',enabled)
+        self.guide.setText('5   Normal / Precision / Pause\n'+(
+            '6   FPV / Level camera / Reset\nLeft: yaw + throttle   Right: roll + pitch'
+            if enabled else '6   Orbit / Zoom with pitch / Fit'))
+        if not enabled: self.remove_grid()
+        if not enabled and self.home:
+            try:
+                view,kind,state=self.home
+                view.setCameraType(kind)
+                view.setCamera(state)
+            except Exception:
+                App.Console.PrintWarning('Original camera view unavailable\n')
+            self.home=None
+
+    def remove_grid(self):
+        if self.grid:
+            root,node=self.grid
+            if root.findChild(node)>=0: root.removeChild(node)
+            self.grid=None
+
+    def ground(self,view):
+        from pivy import coin
+        self.remove_grid()
+        root=view.getSceneGraph()
+        node=coin.SoSeparator()
+        pick=coin.SoPickStyle()
+        pick.style.setValue(coin.SoPickStyle.UNPICKABLE)
+        node.addChild(pick)
+        light=coin.SoLightModel()
+        light.model.setValue(coin.SoLightModel.BASE_COLOR)
+        node.addChild(light)
+        color=coin.SoBaseColor()
+        color.rgb.setValue(.38,.46,.52)
+        node.addChild(color)
+        pts=[]
+        step=self.scale/10
+        for i in range(-40,41):
+            x=i*step
+            r=40*step
+            pts.extend([(x,-r,0),(x,r,0),(-r,x,0),(r,x,0)])
+        coords=coin.SoCoordinate3()
+        coords.point.setValues(0,len(pts),pts)
+        node.addChild(coords)
+        lines=coin.SoLineSet()
+        lines.numVertices.setValues(0,len(pts)//2,[2]*(len(pts)//2))
+        node.addChild(lines)
+        root.addChild(node)
+        self.grid=(root,node)
+
+    def fly(self,view,axis,dt,flat,reset,slow,throttle):
+        V,R=App.Vector,App.Rotation
+        if not self.home or self.home[0]!=view:
+            self.home=(view,view.getCameraType(),view.getCamera())
+            self.start=None
+        if view.getCameraType()!='Perspective':
+            view.setCameraType('Perspective')
+            self.start=None
+        cam=view.getCameraNode()
+        if self.start is None:
+            self.scale=max(.001,cam.focalDistance.getValue())
+            pos=V(*cam.position.getValue().getValue())
+            right=R(*cam.orientation.getValue().getValue()).multVec(V(1,0,0))
+            heading=math.degrees(math.atan2(right.y,right.x))
+            self.start=(pos.x,pos.y,heading)
+            self.ground(view)
+            reset=True
+        if reset:
+            x,y,heading=self.start
+            self.pos=V(x,y,0)
+            self.body=R(V(0,0,1),heading)
+            self.vel=V()
+            self.armed=False
+            cam.heightAngle.setValue(math.radians(72))
+        if throttle<.04: self.armed=True
+        if self.armed and not reset:
+            self.obstacles.refresh(self.scale*.018)
+            # Local axes: right, forward, up. Positive pitch stick tips nose down.
+            rates=V(-320*axis(3),320*axis(2),-220*axis(4))
+            steps=max(1,math.ceil(dt/.005))
+            h=dt/steps
+            g=self.scale*1.6
+            for _ in range(steps):
+                if rates.Length and (self.pos.z>0 or throttle>.48):
+                    self.body=self.body.multiply(R(rates,rates.Length/steps))
+                up=self.body.multVec(V(0,0,1))
+                thrust=up*(4*g*throttle**2)
+                self.vel+=(thrust-V(0,0,g)-self.vel*(.38+.24*self.vel.Length/self.scale))*h
+                self.obstacles.travel(self,h)
+                if self.pos.z<=0:
+                    self.pos.z=0
+                    self.vel=V()
+                    right=self.body.multVec(V(1,0,0))
+                    self.body=R(V(0,0,1),math.degrees(math.atan2(right.y,right.x)))
+        camera=self.body.multiply(R(V(1,0,0),90 if flat else 100))
+        cam.orientation.setValue(*camera.Q)
+        cam.position.setValue(self.pos.x,self.pos.y,self.pos.z+.018*self.scale)
+        self.status.setText(('Acro  |  Z %.2f mm  |  %.0f%%'%(self.pos.z,100*throttle))
+                            if self.armed else 'Lower throttle to start')
+
+        if time.monotonic()<self.obstacles.hit_until:
+            self.status.setText('Contact: '+self.obstacles.hit)
+
+    def change(self,key,val):
+        self.on.setChecked(False)
+        self.cfg.SetInt(key,val)
+    def focused(self):
+        return W.QApplication.activeWindow() in (Gui.getMainWindow(),self)
+    def tick(self):
+        try:
+            if not self.isVisible():
+                self.anchor=None
+                self.fit_high=None
+                return
+            now=time.monotonic()
+            dt=min(.05,now-self.last)*self.speed.value()/100
+            self.last=now
+            m=[b.currentIndex() for b in self.box]
+            if self.device is None:
+                if now<self.retry: return
+                self.retry=now+1
+                for vid,pid,name,source in (
+                    (0x303a,0x1001,'RadioMaster Wireless Joystick','TinyUSB wireless'),
+                    (0x1209,0x4f54,'RadioMaster GX10 Joystick','GX10 wired')):
+                    path=next((d['path'] for d in hid.enumerate(vid,pid)
+                               if d['product_string']==name and d['usage_page']==1
+                               and d['usage'] in (4,5)),None)
+                    if not path: continue
+                    self.device=hid.device()
+                    self.device.open_path(path)
+                    self.device.set_nonblocking(1)
+                    self.source=source
+                    break
+                else:
+                    raise OSError('Connect TinyUSB or wired GX10')
+                self.received=now
+                self.packet=None
+            for _ in range(128):
+                data=self.device.read(64)
+                if not data: break
+                if len(data)!=19: raise OSError('Unexpected report format')
+                self.packet=bytes(data)
+                self.received=now
+            if now-self.received>.15:
+                self.armed=False
+                self.anchor=None
+                self.fit_high=None
+                self.status.setText('Paused - waiting for USB')
+                if now-self.received>2: raise OSError('Signal lost')
+                return
+            if not self.packet: return
+            mask=int.from_bytes(self.packet[:3],'little')
+            a=[n/1024-1 for n in struct.unpack('<8H',self.packet[3:])]
+            if max(map(abs,a))>1: raise OSError('Unexpected axis range')
+            old,self.prev=self.prev,mask
+            buttons=' '.join(str(i+1) for i in range(24) if mask>>i&1)
+            label='\n'.join('   '.join('%d: %+.0f%%'%(i+1,100*a[i]) for i in range(k,k+4)) for k in (0,4))
+            self.info.setText(self.source+'\n'+label+'\nButtons: '+(buttons or 'none'))
+            high=a[5]>.5
+            fit=high and self.fit_high is False
+            self.fit_high=high
+            anchor=self.anchor
+            self.anchor=None
+            if not self.on.isChecked():
+                self.status.setText('Navigation off')
+                return
+            if not self.focused():
+                self.status.setText('Paused - click the FreeCAD view')
+                return
+            if not Gui.activeDocument():
+                self.status.setText('Open a model')
+                return
+            if a[4]>.5:
+                self.status.setText('Paused by switch 5')
+                return
+            slow=abs(a[4])<=.5
+            zoom=abs(a[5])<=.5
+            mode='Zoom with pitch' if zoom else 'Orbit and pan'
+            self.status.setText(('Precision: ' if slow else '')+mode)
+            def pressed(n,bits=mask): return n and bits & (1<<(n-1))
+            if m[5] and not pressed(m[5]): return
+            view=Gui.activeDocument().activeView()
+            if not hasattr(view,'getCameraOrientation'): return
+            if not self.flight.isChecked() and (fit or (pressed(m[7]) and not pressed(m[7],old))):
+                view.fitAll()
+                return
+            if high and not (self.flight.isChecked() and (fit or not getattr(self,'reset_held',False))):
+                self.status.setText(('Home' if self.flight.isChecked() else 'Fit')+' - return switch 6')
+                return
+            self.reset_held=high
+            fit=fit or high
+            if slow: dt*=.25
+            if pressed(m[6]): dt*=.25
+            dead=self.dead.value()/100
+            def axis(n):
+                if not n: return 0
+                t=a[(n-1)%8]*(-1 if n>8 else 1)
+                return math.copysign((max(0,abs(t)-dead)/(1-dead))**1.5,t)*dt
+            if self.flight.isChecked():
+                if dt>0: self.fly(view,axis,dt,zoom,fit,slow,min(1,max(0,(a[0]+1)/2)))
+                return
+            x,y,u,v,z=map(axis,m[:5])
+            if m[3] in (1,9):
+                self.anchor=a[0] if anchor is None else anchor
+                diff=a[0]-self.anchor
+                v=0
+                if abs(diff)>.012:
+                    self.anchor=a[0]
+                    v=diff*(1 if m[3]==1 else -1)*self.speed.value()/200
+                    if slow: v*=.25
+            if zoom:
+                z,y=-y,0
+            if any((x,y,u,v,z)):
+                self.status.setText(('Precision: ' if slow else '')+mode+' - moving')
+                move(view.getCameraNode(),-120*x,120*y,u,-v,2*z)
+        except OSError as exc:
+            self.armed=False
+            self.anchor=None
+            self.fit_high=None
+            if self.device: self.device.close()
+            self.device=None
+            self.status.setText('Waiting for GX10')
+            self.info.setText(str(exc))
+        except Exception as exc:
+            self.on.setChecked(False)
+            self.info.setText(str(exc))
+            App.Console.PrintError(traceback.format_exc())
+            self.timer.stop()
+
+def install():
+    main=Gui.getMainWindow()
+    old=getattr(Gui,'radioPanel',None)
+    if old:
+        if getattr(old,'home',None):
+            old.mode_changed(False)
+            old.cfg.SetBool('Flight',True)
+        if hasattr(old,'obstacles'): App.removeDocumentObserver(old.obstacles)
+        old.timer.stop()
+        if getattr(old,'device',None): old.device.close()
+        main.removeDockWidget(old)
+        old.deleteLater()
+    panel=Gui.radioPanel=Radio(main)
+    App.addDocumentObserver(panel.obstacles)
+    main.addDockWidget(C.Qt.RightDockWidgetArea,panel)
+    panel.show()
+    panel.tick()
+
+install()
